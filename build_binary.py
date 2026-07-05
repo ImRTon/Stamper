@@ -18,7 +18,7 @@ ENTRYPOINT = ROOT / "app.py"
 
 DATA_FILES = [
     ROOT / "icon.png",
-    ROOT / "NotoSansCJKtc-Regular.otf",
+    ROOT / "assets" / "fonts" / "NotoSansTC-VariableFont_wght.ttf",
 ]
 
 
@@ -38,7 +38,9 @@ def make_ico() -> None:
 
 
 def add_data_arg(path: Path) -> str:
-    return f"{path}{os.pathsep}."
+    target_dir = path.relative_to(ROOT).parent
+    target = "." if str(target_dir) == "." else str(target_dir)
+    return f"{path}{os.pathsep}{target}"
 
 
 def build() -> None:

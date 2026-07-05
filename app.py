@@ -10,6 +10,7 @@ from PyQt6.QtCore import QRect, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QDragEnterEvent, QDropEvent, QIcon, QImage, QMouseEvent, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import (
     QApplication,
+    QColorDialog,
     QComboBox,
     QFileDialog,
     QFormLayout,
@@ -41,7 +42,9 @@ PLACEHOLDER_SIZE = (1200, 900)
 @dataclass
 class WatermarkSettings:
     text: str = "Sample Watermark"
+    text_color: str = "#ffffff"
     font_size_percent: int = 5
+    font_weight: int = 400
     x_percent: int = 50
     y_percent: int = 50
     opacity: int = 190
@@ -66,6 +69,8 @@ def load_settings() -> WatermarkSettings:
         if "font_size" in data and "font_size_percent" not in data:
             data["font_size_percent"] = max(1, min(30, round(data["font_size"] / 12)))
         cleaned_data = {key: value for key, value in data.items() if key in valid_names}
+        if "font_weight" in cleaned_data:
+            cleaned_data["font_weight"] = clamp_font_weight(cleaned_data["font_weight"])
         return WatermarkSettings(**{**asdict(WatermarkSettings()), **cleaned_data})
     except (OSError, TypeError, json.JSONDecodeError):
         return WatermarkSettings()
@@ -77,6 +82,12 @@ def save_settings(settings: WatermarkSettings) -> None:
 
 def find_noto_sans_tc() -> Path | None:
     candidates = [
+        RESOURCE_DIR / "assets" / "fonts" / "NotoSansTC-VariableFont_wght.ttf",
+        APP_DIR / "assets" / "fonts" / "NotoSansTC-VariableFont_wght.ttf",
+        RESOURCE_DIR / "NotoSansTC-VariableFont_wght.ttf",
+        RESOURCE_DIR / "fonts" / "NotoSansTC-VariableFont_wght.ttf",
+        APP_DIR / "NotoSansTC-VariableFont_wght.ttf",
+        APP_DIR / "fonts" / "NotoSansTC-VariableFont_wght.ttf",
         RESOURCE_DIR / "NotoSansCJKtc-Regular.otf",
         RESOURCE_DIR / "NotoSansCJKtc-Regular.ttf",
         RESOURCE_DIR / "fonts" / "NotoSansTC-Regular.ttf",
@@ -95,6 +106,25 @@ def find_noto_sans_tc() -> Path | None:
         if candidate.exists():
             return candidate
     return None
+
+
+def clamp_font_weight(weight: object) -> int:
+    try:
+        numeric_weight = int(weight)
+    except (TypeError, ValueError):
+        numeric_weight = 400
+    return max(100, min(900, numeric_weight))
+
+
+def load_watermark_font(font_path: Path | None, font_size: int, font_weight: int) -> ImageFont.ImageFont:
+    if not font_path:
+        return ImageFont.load_default()
+    font = ImageFont.truetype(str(font_path), font_size)
+    try:
+        font.set_variation_by_axes([clamp_font_weight(font_weight)])
+    except (AttributeError, OSError, ValueError):
+        pass
+    return font
 
 
 def open_image(path: Path) -> Image.Image:
@@ -146,7 +176,7 @@ def apply_watermark(image: Image.Image, settings: WatermarkSettings, font_path: 
 
     try:
         font_size = scaled_font_size(base, settings)
-        font = ImageFont.truetype(str(font_path), font_size) if font_path else ImageFont.load_default()
+        font = load_watermark_font(font_path, font_size, settings.font_weight)
     except OSError:
         font = ImageFont.load_default()
 
@@ -154,11 +184,14 @@ def apply_watermark(image: Image.Image, settings: WatermarkSettings, font_path: 
     metrics = text_metrics(draw, text, font)
     x, y = text_position(base, metrics.width, metrics.height, settings)
     alpha = max(0, min(255, settings.opacity))
+    text_color = QColor(settings.text_color)
+    if not text_color.isValid():
+        text_color = QColor("#ffffff")
     draw.text(
         (x - metrics.offset_x, y - metrics.offset_y),
         text,
         font=font,
-        fill=(255, 255, 255, alpha),
+        fill=(text_color.red(), text_color.green(), text_color.blue(), alpha),
         stroke_width=2,
         stroke_fill=(0, 0, 0, alpha),
     )
@@ -513,7 +546,7 @@ class WatermarkWindow(QMainWindow):
         )
         panel.setMinimumWidth(300)
         panel.setMaximumWidth(420)
-        panel.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding)
+        panel.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
         controls = QVBoxLayout(panel)
         self.controls_layout = controls
         controls.setContentsMargins(18, 18, 18, 18)
@@ -529,9 +562,19 @@ class WatermarkWindow(QMainWindow):
         self.text_input.setMinimumHeight(48)
         self.text_input.textChanged.connect(self._settings_changed)
 
+        self.color_button = QPushButton()
+        self.color_button.setMinimumHeight(42)
+        self.color_button.clicked.connect(self._choose_text_color)
+
         self.size_slider = QSlider(Qt.Orientation.Horizontal)
         self.size_slider.setRange(1, 30)
         self.size_slider.valueChanged.connect(self._settings_changed)
+
+        self.weight_slider = QSlider(Qt.Orientation.Horizontal)
+        self.weight_slider.setRange(100, 900)
+        self.weight_slider.setSingleStep(50)
+        self.weight_slider.setPageStep(100)
+        self.weight_slider.valueChanged.connect(self._settings_changed)
 
         self.x_slider = QSlider(Qt.Orientation.Horizontal)
         self.x_slider.setRange(0, 100)
@@ -557,11 +600,19 @@ class WatermarkWindow(QMainWindow):
         self.opacity_slider.valueChanged.connect(self._settings_changed)
 
         self.size_value = QLabel()
+        self.weight_value = QLabel()
         self.x_value = QLabel()
         self.y_value = QLabel()
         self.padding_value = QLabel()
         self.opacity_value = QLabel()
-        for value_label in (self.size_value, self.x_value, self.y_value, self.padding_value, self.opacity_value):
+        for value_label in (
+            self.size_value,
+            self.weight_value,
+            self.x_value,
+            self.y_value,
+            self.padding_value,
+            self.opacity_value,
+        ):
             value_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             value_label.setMinimumWidth(78)
             value_label.setStyleSheet("color: #5f6368; font-size: 11pt;")
@@ -570,10 +621,13 @@ class WatermarkWindow(QMainWindow):
         self.form = form
         form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft)
         form.setFormAlignment(Qt.AlignmentFlag.AlignTop)
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         form.setHorizontalSpacing(12)
         form.setVerticalSpacing(13)
         form.addRow("浮水印文字", self.text_input)
+        form.addRow("文字顏色", self.color_button)
         form.addRow("文字大小比例", self._slider_row(self.size_slider, self.size_value))
+        form.addRow("字重", self._slider_row(self.weight_slider, self.weight_value))
         form.addRow("水平對齊", self.align_select)
         form.addRow("自訂水平位置", self._slider_row(self.x_slider, self.x_value))
         form.addRow("邊界留白", self._slider_row(self.padding_slider, self.padding_value))
@@ -594,7 +648,14 @@ class WatermarkWindow(QMainWindow):
         controls.addStretch(1)
         controls.addWidget(export_button)
 
-        layout.addWidget(panel, 0)
+        panel_scroll = QScrollArea()
+        self.panel_scroll = panel_scroll
+        panel_scroll.setWidgetResizable(True)
+        panel_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        panel_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        panel_scroll.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding)
+        panel_scroll.setWidget(panel)
+        layout.addWidget(panel_scroll, 0)
 
         self.setCentralWidget(root)
         self.setStatusBar(QStatusBar())
@@ -609,7 +670,7 @@ class WatermarkWindow(QMainWindow):
             return
         width = self.width()
         height = self.height()
-        compact = width < 1040
+        compact = width <= 1100
         roomy = width >= 1180
 
         outer_margin = 10 if compact else 18
@@ -619,7 +680,9 @@ class WatermarkWindow(QMainWindow):
         preview_min_width = 300 if compact else 360
         preview_min_height = 260
         panel_width = max(300, min(420 if roomy else 380, round(width * (0.34 if roomy else 0.38))))
+        panel_min_width = 284 if compact else 300
         thumbnail_height = 94 if height < 620 else 106
+        wrap_rows = compact or panel_width < 340
 
         self.root_layout.setContentsMargins(outer_margin, outer_margin, outer_margin, outer_margin)
         self.root_layout.setSpacing(outer_spacing)
@@ -627,29 +690,47 @@ class WatermarkWindow(QMainWindow):
         self.preview.setMinimumSize(preview_min_width, preview_min_height)
         self.preview_layout.setSpacing(8 if compact else 12)
         self.thumbnail_scroll.setFixedHeight(thumbnail_height)
-        self.panel.setMinimumWidth(290 if compact else 300)
-        self.panel.setMaximumWidth(panel_width)
+        self.panel_scroll.setMinimumWidth(panel_min_width)
+        self.panel_scroll.setMaximumWidth(panel_width)
+        self.panel.setMinimumWidth(panel_min_width - 2)
+        self.panel.setMaximumWidth(panel_width - 2)
+        self.panel.setMinimumHeight(self.panel.sizeHint().height())
         self.controls_layout.setContentsMargins(panel_margin, panel_margin, panel_margin, panel_margin)
         self.controls_layout.setSpacing(panel_spacing)
         self.form.setHorizontalSpacing(8 if compact else 12)
-        self.form.setVerticalSpacing(9 if compact else 13)
-        self.form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.DontWrapRows)
+        self.form.setVerticalSpacing(12 if wrap_rows else 13)
+        self.form.setRowWrapPolicy(
+            QFormLayout.RowWrapPolicy.WrapAllRows if wrap_rows else QFormLayout.RowWrapPolicy.DontWrapRows
+        )
+        for value_label in (
+            self.size_value,
+            self.weight_value,
+            self.x_value,
+            self.y_value,
+            self.padding_value,
+            self.opacity_value,
+        ):
+            value_label.setMinimumWidth(58 if wrap_rows else 78)
 
     def _slider_row(self, slider: QSlider, value_label: QLabel) -> QWidget:
         row = QWidget()
         row.setMinimumHeight(42)
+        row.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         slider.setMinimumHeight(34)
+        slider.setMinimumWidth(120)
         layout = QHBoxLayout(row)
         layout.setContentsMargins(4, 4, 2, 4)
-        layout.setSpacing(12)
+        layout.setSpacing(10)
         layout.addWidget(slider, 1)
-        layout.addWidget(value_label)
+        layout.addWidget(value_label, 0)
         return row
 
     def _sync_controls(self) -> None:
         controls = (
             self.text_input,
+            self.color_button,
             self.size_slider,
+            self.weight_slider,
             self.x_slider,
             self.align_select,
             self.padding_slider,
@@ -659,7 +740,9 @@ class WatermarkWindow(QMainWindow):
         for control in controls:
             control.blockSignals(True)
         self.text_input.setText(self.settings.text)
+        self._update_color_button()
         self.size_slider.setValue(self.settings.font_size_percent)
+        self.weight_slider.setValue(clamp_font_weight(self.settings.font_weight))
         self.x_slider.setValue(self.settings.x_percent)
         align_index = self.align_select.findData(self.settings.horizontal_align)
         self.align_select.setCurrentIndex(align_index if align_index >= 0 else 1)
@@ -750,7 +833,9 @@ class WatermarkWindow(QMainWindow):
     def _settings_changed(self) -> None:
         self.settings = WatermarkSettings(
             text=self.text_input.text(),
+            text_color=self._normalized_text_color(),
             font_size_percent=self.size_slider.value(),
+            font_weight=clamp_font_weight(self.weight_slider.value()),
             x_percent=self.x_slider.value(),
             y_percent=self.y_slider.value(),
             opacity=self.opacity_slider.value(),
@@ -761,6 +846,44 @@ class WatermarkWindow(QMainWindow):
         if self._settings_are_dirty():
             self._schedule_settings_save()
         self._render_preview()
+
+    def _choose_text_color(self) -> None:
+        initial_color = QColor(self._normalized_text_color())
+        color = QColorDialog.getColor(initial_color, self, "選擇文字顏色")
+        if not color.isValid():
+            return
+        self.settings.text_color = color.name()
+        self._update_color_button()
+        self._settings_changed()
+
+    def _normalized_text_color(self) -> str:
+        color = QColor(getattr(self.settings, "text_color", "#ffffff"))
+        return color.name() if color.isValid() else "#ffffff"
+
+    def _update_color_button(self) -> None:
+        color = self._normalized_text_color()
+        self.color_button.setText(color.upper())
+        self.color_button.setStyleSheet(
+            f"""
+            QPushButton {{
+                background: {color};
+                color: {self._contrast_text_color(color)};
+                border: 1px solid #8f8f8f;
+                border-radius: 6px;
+                padding: 9px 14px;
+                min-height: 34px;
+                font-weight: 600;
+            }}
+            QPushButton:hover {{
+                border-color: #0078d4;
+            }}
+            """
+        )
+
+    def _contrast_text_color(self, color_name: str) -> str:
+        color = QColor(color_name)
+        brightness = (color.red() * 299 + color.green() * 587 + color.blue() * 114) / 1000
+        return "#000000" if brightness > 145 else "#ffffff"
 
     def _settings_are_dirty(self) -> bool:
         return asdict(self.settings) != self.last_saved_settings
@@ -782,6 +905,7 @@ class WatermarkWindow(QMainWindow):
     def _update_value_labels(self) -> None:
         source_image = self.current_image or create_placeholder_image()
         self.size_value.setText(f"{self.size_slider.value()}% / {scaled_font_size(source_image, self.settings)}px")
+        self.weight_value.setText(str(clamp_font_weight(self.weight_slider.value())))
         self.x_value.setText(f"{self.x_slider.value()}%")
         self.y_value.setText(f"{self.y_slider.value()}%")
         self.padding_value.setText(f"{self.padding_slider.value()}%")
@@ -814,7 +938,7 @@ class WatermarkWindow(QMainWindow):
         draw = ImageDraw.Draw(canvas)
         try:
             font_size = scaled_font_size(source_image, self.settings)
-            font = ImageFont.truetype(str(self.font_path), font_size) if self.font_path else ImageFont.load_default()
+            font = load_watermark_font(self.font_path, font_size, self.settings.font_weight)
         except OSError:
             font = ImageFont.load_default()
         metrics = text_metrics(draw, self.settings.text or " ", font)
